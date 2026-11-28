@@ -65,9 +65,10 @@ def capped_response_text(
     Streams the body and stops once the cap is reached, so a hostile
     or broken source cannot make discovery download (or regex-parse)
     an unbounded page. Decoding follows the response's declared
-    encoding (UTF-8 fallback), mirroring ``Response.text``. Callers
-    should request with ``stream=True`` so the cap also bounds the
-    transfer itself, not just the parsing.
+    encoding (UTF-8 fallback), approximating ``Response.text`` (which
+    would fall back to charset detection instead). Callers should
+    request with ``stream=True`` so the cap also bounds the transfer
+    itself, not just the parsing.
     """
     chunks: list[bytes] = []
     total = 0

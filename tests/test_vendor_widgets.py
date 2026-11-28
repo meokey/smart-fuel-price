@@ -200,9 +200,16 @@ class TestParseGasbuddyReport:
 
     def test_lookalike_feed_hosts_are_never_fetched(self):
         # Suffix-host and userinfo tricks must not pass the host check.
+        # The lookalike URLs carry the literal "df.gasbuddy.com/feed.gdf?"
+        # substring in their query, so the extraction regex DOES match
+        # them and the parsed host check is what refuses the fetch (a
+        # lookalike URL without the substring would never be extracted
+        # at all and would prove nothing about the host check).
         for src in (
-            "https://df.gasbuddy.com.evil.example/feed.gdf?k=fake&i=1",
-            "https://df.gasbuddy.com@evil.example/feed.gdf?k=fake&i=1",
+            "https://df.gasbuddy.com.evil.example/x"
+            "?pad=df.gasbuddy.com/feed.gdf?k=fake&i=1",
+            "https://df.gasbuddy.com@evil.example/x"
+            "?pad=df.gasbuddy.com/feed.gdf?k=fake&i=1",
             "http://df.gasbuddy.com/feed.gdf?k=fake&i=1",  # not https
         ):
             get = _feed_get({})

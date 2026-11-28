@@ -161,13 +161,16 @@ class CityNewsCaProvider(BaseFuelPriceProvider):
                 f"https://{cls.BASE_DOMAIN}", timeout=10, stream=True
             )
             response.raise_for_status()
+            # The capped read stays inside the try: a mid-stream failure
+            # (e.g. ChunkedEncodingError from iter_content) is a fetch
+            # failure like any other and takes the same fallback.
+            matches = _CITY_LINK_RE.findall(capped_response_text(response))
         except requests.exceptions.RequestException as err:
             _LOGGER.warning(
                 "CityNews city discovery failed, using static list: %s", err
             )
             return None
 
-        matches = _CITY_LINK_RE.findall(capped_response_text(response))
         if not matches:
             _LOGGER.warning(
                 "CityNews city discovery found no city links; using static list."

@@ -1213,6 +1213,31 @@ def test_gaswizard_discover_cities_failure_returns_none(monkeypatch):
     assert AffordableEnergyCaProvider.discover_cities() is None
 
 
+def test_gaswizard_discover_cities_midstream_failure_returns_none(monkeypatch):
+    """A download that dies mid-stream (ChunkedEncodingError raised by
+    iter_content, after the headers succeeded) is a fetch failure like
+    any other: discover_cities must fall back to None, not propagate."""
+
+    class BrokenStreamResponse:
+        encoding = "utf-8"
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size=1, **kwargs):
+            yield b"<urlset><url>"
+            raise requests.exceptions.ChunkedEncodingError("stream died")
+
+    class S:
+        def get(self, url, **kw):
+            return BrokenStreamResponse()
+
+    monkeypatch.setattr(
+        AffordableEnergyCaProvider, "_build_session", classmethod(lambda cls: S())
+    )
+    assert AffordableEnergyCaProvider.discover_cities() is None
+
+
 def test_gaswizard_city_has_prices_probe(monkeypatch):
     good = (
         '<ul class="single-city-prices "><li><div>'

@@ -397,6 +397,10 @@ class NrcanGcCaProvider(BaseFuelPriceProvider):
             session = cls._build_session()
             response = session.get(_INDEX_URL, timeout=10, stream=True)
             response.raise_for_status()
+            # The capped read stays inside the try: a mid-stream failure
+            # (e.g. ChunkedEncodingError from iter_content) is a fetch
+            # failure like any other and takes the same fallback.
+            page_text = capped_response_text(response)
         except requests.exceptions.RequestException as err:
             _LOGGER.warning(
                 "NRC city discovery failed, using static list: %s", err
@@ -404,7 +408,6 @@ class NrcanGcCaProvider(BaseFuelPriceProvider):
             return None
 
         found: dict[str, str] = {}
-        page_text = capped_response_text(response)
         for loc_id, loc_name, label in _CITY_LINK_RE.findall(page_text):
             label = label.strip()
             if not label or label.upper() == "CANADA":
