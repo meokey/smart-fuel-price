@@ -49,6 +49,39 @@ _ROBOTS_CACHE_TTL = timedelta(hours=24)
 # (or can't be fetched -- fail-open).
 _DEFAULT_MIN_INTERVAL_SECONDS = 1.0
 
+# Cap on how much of a city-discovery response is downloaded and
+# regex-parsed. Discovery pages are untrusted input parsed at
+# config-flow time; 2 MB is far above any legitimate index page,
+# sitemap or homepage these providers use, and truncation is safe --
+# discovery is best-effort and callers fall back to the static lists.
+_DISCOVERY_MAX_BYTES = 2 * 1024 * 1024
+
+
+def capped_response_text(
+    response: requests.Response, max_bytes: int = _DISCOVERY_MAX_BYTES
+) -> str:
+    """Return a response's body text, reading at most *max_bytes*.
+
+    Streams the body and stops once the cap is reached, so a hostile
+    or broken source cannot make discovery download (or regex-parse)
+    an unbounded page. Decoding follows the response's declared
+    encoding (UTF-8 fallback), approximating ``Response.text`` (which
+    would fall back to charset detection instead). Callers should
+    request with ``stream=True`` so the cap also bounds the transfer
+    itself, not just the parsing.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_content(chunk_size=65536):
+        if not chunk:
+            continue
+        chunks.append(chunk)
+        total += len(chunk)
+        if total >= max_bytes:
+            break
+    raw = b"".join(chunks)[:max_bytes]
+    return raw.decode(response.encoding or "utf-8", errors="replace")
+
 
 class RateLimitedError(Exception):
     """Raised by providers when the source throttles us (HTTP 429, or 403

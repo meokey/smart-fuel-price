@@ -158,13 +158,30 @@ def parse_gasbuddy_report(page_html: str, page_url: str, get) -> dict[str, Any] 
     The widget reports a *current average* (no forecast), so ``state``
     is the current price itself and ``sensor_name`` should read
     accordingly (e.g. "Current Average Price").
+
+    SSRF guard: the extraction regex only proves the URL *contains* the
+    feed path -- a hostile or compromised page could embed a script tag
+    whose src merely contains that substring while pointing at any
+    scheme/host (e.g. a LAN or loopback address). Extracted URLs are
+    therefore fetched only when they parse to scheme ``https`` and host
+    exactly ``df.gasbuddy.com``; anything else is skipped silently.
     """
     import html as _html
     from urllib.parse import quote as _quote
+    from urllib.parse import urlsplit as _urlsplit
 
     page_host_path = page_url.split("://", 1)[-1]
     for tag in _GASBUDDY_FEED_SRC_RE.finditer(page_html):
         feed_url = _html.unescape(tag.group(1))
+        try:
+            feed_parts = _urlsplit(feed_url)
+        except ValueError:
+            continue
+        if (
+            feed_parts.scheme != "https"
+            or feed_parts.hostname != "df.gasbuddy.com"
+        ):
+            continue
         sep = "&" if "?" in feed_url else "?"
         full_url = f"{feed_url}{sep}url={_quote(page_host_path, safe='')}"
         try:
