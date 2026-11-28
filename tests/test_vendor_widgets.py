@@ -182,6 +182,54 @@ class TestParseGasbuddyReport:
             is None
         )
 
+    def test_hostile_feed_url_is_never_fetched(self):
+        # Regression (security audit F1): the feed-src regex only proves
+        # the URL *contains* "df.gasbuddy.com/feed.gdf?" -- this tag's
+        # src merely carries that substring in its query while pointing
+        # at a loopback address. It must not be fetched at all.
+        page = (
+            '<script src="http://127.0.0.1:8080/CANARY'
+            '?pad=df.gasbuddy.com/feed.gdf?k=fake&i=1"></script>'
+        )
+        get = _feed_get({})
+        assert (
+            vendor_widgets.parse_gasbuddy_report(page, GASBUDDY_PAGE_URL, get)
+            is None
+        )
+        assert get.calls == []
+
+    def test_lookalike_feed_hosts_are_never_fetched(self):
+        # Suffix-host and userinfo tricks must not pass the host check.
+        for src in (
+            "https://df.gasbuddy.com.evil.example/feed.gdf?k=fake&i=1",
+            "https://df.gasbuddy.com@evil.example/feed.gdf?k=fake&i=1",
+            "http://df.gasbuddy.com/feed.gdf?k=fake&i=1",  # not https
+        ):
+            get = _feed_get({})
+            page = f'<script src="{src}"></script>'
+            assert (
+                vendor_widgets.parse_gasbuddy_report(
+                    page, GASBUDDY_PAGE_URL, get
+                )
+                is None
+            ), src
+            assert get.calls == [], src
+
+    def test_hostile_tag_skipped_legit_tag_still_used(self):
+        hostile = (
+            '<script src="http://169.254.169.254/latest/meta-data'
+            '?pad=df.gasbuddy.com/feed.gdf?k=fake&i=1"></script>'
+        )
+        get = _feed_get({"feed.gdf": GASBUDDY_FEED_JS_FALLING})
+        result = vendor_widgets.parse_gasbuddy_report(
+            hostile + GASBUDDY_PAGE_HTML, GASBUDDY_PAGE_URL, get
+        )
+
+        assert result is not None
+        assert result["state"] == pytest.approx(169.1)
+        assert len(get.calls) == 1
+        assert get.calls[0].startswith("https://df.gasbuddy.com/feed.gdf?")
+
     def test_skips_feed_without_price(self):
         get = _feed_get(
             {

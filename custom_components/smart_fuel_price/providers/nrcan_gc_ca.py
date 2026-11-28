@@ -37,7 +37,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from .base import BaseFuelPriceProvider
+from .base import BaseFuelPriceProvider, capped_response_text
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -151,8 +151,16 @@ _NUM_RE = re.compile(r"[\d.]+")
 # City links on the index page, e.g.
 # <a href="prices_byfuel_e.cfm?locationID=17&...">Toronto</a>
 # (both locationID= and locationName= forms are accepted).
+# Every segment is length-bounded: with unbounded segments this regex
+# backtracked super-linearly on near-miss pages (a crafted 350 KB index
+# took ~89 s), because each failed match attempt re-scanned the rest of
+# the page through the trailing [^>]* segment. Real href prefixes,
+# query strings, tag attributes and labels are all far below these
+# bounds, so legitimate links match exactly as before.
 _CITY_LINK_RE = re.compile(
-    r'href="[^"]*prices_by\w+_e\.cfm\?[^"]*?(?:locationID=(\d+)|locationName=([^"&]+))[^"]*"[^>]*>\s*([^<]+?)\s*<',
+    r'href="[^"]{0,128}prices_by\w+_e\.cfm\?[^"]{0,128}?'
+    r'(?:locationID=(\d+)|locationName=([^"&]{1,128}))'
+    r'[^"]{0,256}"[^>]{0,512}>\s*([^<]{1,128}?)\s*<',
     re.IGNORECASE,
 )
 
@@ -177,6 +185,16 @@ def _parse_weekly_rows(html: str) -> list[tuple[str, float, dict[str, float]]]:
             for cell in _TD_RE.findall(row_match.group(1))
         ]
         if len(cells) < 2 or not _DATE_RE.fullmatch(cells[0]):
+            continue
+        # Shape is not enough: "2026-02-30" fullmatches the pattern but
+        # is not a real calendar date. Kept, it would string-sort as a
+        # completed week (poisoning current_price) and later crash the
+        # statistics import, whose datetime() construction rejects it.
+        # Drop impossible dates here, mirroring the Gas Wizard
+        # provider's strptime-based date check.
+        try:
+            datetime.strptime(cells[0], "%Y-%m-%d")
+        except ValueError:
             continue
         try:
             price_f = float(_NUM_RE.search(cells[1]).group())
@@ -377,7 +395,7 @@ class NrcanGcCaProvider(BaseFuelPriceProvider):
         """
         try:
             session = cls._build_session()
-            response = session.get(_INDEX_URL, timeout=10)
+            response = session.get(_INDEX_URL, timeout=10, stream=True)
             response.raise_for_status()
         except requests.exceptions.RequestException as err:
             _LOGGER.warning(
@@ -386,7 +404,8 @@ class NrcanGcCaProvider(BaseFuelPriceProvider):
             return None
 
         found: dict[str, str] = {}
-        for loc_id, loc_name, label in _CITY_LINK_RE.findall(response.text):
+        page_text = capped_response_text(response)
+        for loc_id, loc_name, label in _CITY_LINK_RE.findall(page_text):
             label = label.strip()
             if not label or label.upper() == "CANADA":
                 continue

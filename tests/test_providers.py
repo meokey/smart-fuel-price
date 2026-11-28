@@ -14,6 +14,8 @@ from sfp_providers.citynews_ca import CityNewsCaProvider
 from sfp_providers.gasbuddy_ca import GasBuddyStationProvider
 
 class FakeResponse:
+    encoding = "utf-8"
+
     def __init__(self, text, status_code=200, json_data=None):
         self.text = text
         self.status_code = status_code
@@ -22,6 +24,11 @@ class FakeResponse:
     def raise_for_status(self):
         if self.status_code >= 400:
             raise requests.exceptions.HTTPError(str(self.status_code))
+
+    def iter_content(self, chunk_size=1, **kwargs):
+        data = self.text.encode("utf-8")
+        for start in range(0, len(data), chunk_size):
+            yield data[start:start + chunk_size]
 
     def json(self):
         if self._json_data is None:
@@ -432,6 +439,75 @@ def test_gasbuddy_both_prices_missing_is_invalid():
     session = FakeGasBuddySession(station)
     data = GasBuddyStationProvider("205748", session=session).fetch_data()
 
+    assert data["is_valid"] is False
+
+
+def _gasbuddy_with_credit_price(price):
+    """Station payload whose regular credit price is *price* (any JSON value)."""
+    import copy
+    station = copy.deepcopy(GASBUDDY_GRAPHQL_STATION)
+    station["prices"][0]["credit"] = {
+        "price": price, "formattedPrice": str(price),
+        "postedTime": "2026-10-07T18:30:00Z", "nickname": "member",
+    }
+    station["prices"][0]["cash"] = {
+        "price": None, "formattedPrice": None,
+        "postedTime": None, "nickname": None,
+    }
+    return station
+
+
+def test_gasbuddy_string_price_is_invalid():
+    """Regression (security audit F3): a non-numeric string price used
+    to become the sensor state verbatim."""
+    session = FakeGasBuddySession(_gasbuddy_with_credit_price("CANARY-PRICE"))
+    data = GasBuddyStationProvider("205748", session=session).fetch_data()
+    assert data["is_valid"] is False
+    assert data["state"] is None
+
+
+def test_gasbuddy_list_price_is_invalid():
+    """Regression (security audit F3): a JSON array is not a price."""
+    session = FakeGasBuddySession(_gasbuddy_with_credit_price(["CANARY-PRICE"]))
+    data = GasBuddyStationProvider("205748", session=session).fetch_data()
+    assert data["is_valid"] is False
+    assert data["state"] is None
+
+
+def test_gasbuddy_bool_price_is_invalid():
+    """JSON true is not 1.0 ¢/L -- bool is rejected before float()."""
+    session = FakeGasBuddySession(_gasbuddy_with_credit_price(True))
+    data = GasBuddyStationProvider("205748", session=session).fetch_data()
+    assert data["is_valid"] is False
+
+
+def test_gasbuddy_implausible_price_is_invalid():
+    """A price far above any Canadian pump price is a broken payload."""
+    session = FakeGasBuddySession(_gasbuddy_with_credit_price(9999.9))
+    data = GasBuddyStationProvider("205748", session=session).fetch_data()
+    assert data["is_valid"] is False
+
+
+def test_gasbuddy_numeric_string_price_is_coerced():
+    """A numeric string still coerces via float() -- only non-numeric
+    or non-scalar values are rejected."""
+    session = FakeGasBuddySession(_gasbuddy_with_credit_price("164.9"))
+    data = GasBuddyStationProvider("205748", session=session).fetch_data()
+    assert data["is_valid"] is True
+    assert data["current_price"] == pytest.approx(164.9)
+
+
+def test_gasbuddy_garbage_credit_price_does_not_fall_back_to_cash():
+    """Credit stays authoritative when present: a garbage credit price
+    invalidates the payload instead of silently switching to cash."""
+    import copy
+    station = copy.deepcopy(GASBUDDY_GRAPHQL_STATION)
+    station["prices"][0]["credit"] = {
+        "price": "CANARY-PRICE", "formattedPrice": "CANARY-PRICE",
+        "postedTime": "2026-10-07T18:30:00Z", "nickname": "member",
+    }
+    session = FakeGasBuddySession(station)
+    data = GasBuddyStationProvider("205748", session=session).fetch_data()
     assert data["is_valid"] is False
 
 
@@ -1393,6 +1469,35 @@ def test_nrcan_parses_latest_completed_week():
     assert data["price_taxes"] == 29.7
 
 
+def test_nrcan_impossible_date_row_is_dropped():
+    """Regression (security audit F2): a row dated 2026-02-30 passes the
+    shape-only date regex but is not a real calendar date. Kept, it
+    would sort as the latest completed week (its price becoming the
+    sensor's reference price) and crash the statistics import. It must
+    be dropped at parse time; the real rows are unaffected."""
+    from datetime import date
+    html = (
+        "<html><body><table>"
+        "<tr><th>Week Ending</th><th>Price</th><th>Taxes</th>"
+        "<th>Marketing Margin</th><th>Refining Margin</th></tr>"
+        "<tr><td>2020-01-07</td><td>150.1</td><td>50.0</td>"
+        "<td>10.0</td><td>20.0</td></tr>"
+        "<tr><td>2020-01-14</td><td>151.2</td><td>50.0</td>"
+        "<td>10.0</td><td>20.0</td></tr>"
+        "<tr><td>2020-02-30</td><td>999.9</td><td>50.0</td>"
+        "<td>10.0</td><td>20.0</td></tr>"
+        "</table></body></html>"
+    )
+    session = FakeSession({_nrcan_url(date.today().year): html})
+    provider = _nrcan_toronto_provider(session)
+    data = provider.fetch_data()
+    assert data["is_valid"] is True
+    assert data["current_price"] == 151.2
+    assert data["week_ending"] == "2020-01-14"
+    history_dates = [d for d, _ in provider.history_series]
+    assert history_dates == ["2020-01-07", "2020-01-14"]
+
+
 def test_nrcan_falls_back_to_previous_year():
     """Around New Year the latest completed week may live on last year's page."""
     from datetime import date
@@ -1461,6 +1566,112 @@ def test_nrcan_discover_cities_parses_index():
     # locationName-only links are listed but carry no ID.
     assert "vancouver" not in _DISCOVERED_IDS
     _DISCOVERED_IDS.clear()
+
+
+def test_nrcan_city_link_regex_handles_pathological_page_fast():
+    """Regression (security audit F4): repeated near-miss hrefs made the
+    unbounded city-link regex backtrack super-linearly (~3.2 s at
+    70 KB, ~89 s at 350 KB). With length-bounded segments the same
+    shape stays near-linear (measured ~0.1 s at this size)."""
+    import time
+    from sfp_providers.nrcan_gc_ca import _CITY_LINK_RE
+
+    page = ('<a href="prices_bycity_e.cfm?locationID=' + "1" * 30) * 2000
+    start = time.perf_counter()
+    assert _CITY_LINK_RE.findall(page) == []
+    assert time.perf_counter() - start < 1.5
+
+
+def test_citynews_city_link_regex_handles_pathological_page_fast():
+    """Regression (security audit F4): the unbounded [^>]* tail cost
+    ~3.4 s on a crafted 405 KB page before the segments were bounded
+    (measured ~0.02 s after)."""
+    import time
+    from sfp_providers.citynews_ca import _CITY_LINK_RE
+
+    page = ('<a href="https://ab.citynews.ca/" title="' + "a" * 40) * 5000
+    start = time.perf_counter()
+    assert _CITY_LINK_RE.findall(page) == []
+    assert time.perf_counter() - start < 1.0
+
+
+def test_capped_response_text_truncates_stream():
+    """Discovery downloads are capped: reading stops at max_bytes."""
+    from sfp_providers.base import capped_response_text
+
+    class StreamingResponse:
+        encoding = "utf-8"
+
+        def iter_content(self, chunk_size=1):
+            yield b"a" * 100
+            yield b"b" * 100
+            yield b"c" * 100
+
+    text = capped_response_text(StreamingResponse(), max_bytes=150)
+    assert text == "a" * 100 + "b" * 50
+
+
+_NRCAN_INDEX_URL = (
+    "https://www2.nrcan.gc.ca/eneene/sources/pripri/"
+    "prices_byfuel_e.cfm?locationName=Toronto"
+)
+_NRCAN_INDEX_LINKS = (
+    '<a href="prices_byfuel_e.cfm?locationID=17&x=1">Toronto</a>'
+    '<a href="prices_byfuel_e.cfm?locationName=Vancouver">Vancouver</a>'
+)
+_DISCOVERY_CAP_PADDING = "x" * (2 * 1024 * 1024 + 100)
+
+
+def _nrcan_discover_with_page(html):
+    from sfp_providers.nrcan_gc_ca import NrcanGcCaProvider, _DISCOVERED_IDS
+    session = FakeSession({_NRCAN_INDEX_URL: html})
+    orig_build = NrcanGcCaProvider._build_session
+    NrcanGcCaProvider._build_session = classmethod(lambda cls: session)
+    try:
+        _DISCOVERED_IDS.clear()
+        return NrcanGcCaProvider.discover_cities()
+    finally:
+        NrcanGcCaProvider._build_session = orig_build
+        _DISCOVERED_IDS.clear()
+
+
+def test_nrcan_discover_cities_finds_links_before_cap():
+    """Links inside the 2 MB discovery cap are still parsed when the
+    page carries an oversized tail."""
+    found = _nrcan_discover_with_page(
+        _NRCAN_INDEX_LINKS + _DISCOVERY_CAP_PADDING
+    )
+    assert found == {"toronto": "Toronto", "vancouver": "Vancouver"}
+
+
+def test_nrcan_discover_cities_ignores_links_beyond_cap():
+    """Links past the cap are never read -- discovery falls back to
+    the static list (returns None) instead of parsing unbounded input."""
+    found = _nrcan_discover_with_page(
+        _DISCOVERY_CAP_PADDING + _NRCAN_INDEX_LINKS
+    )
+    assert found is None
+
+
+def test_gaswizard_discover_cities_caps_sitemap(monkeypatch):
+    """The sitemap read is capped the same way: a <loc> beyond the cap
+    is not discovered."""
+    sitemap = (
+        "<url><loc>https://gaswizard.ca/gas-prices/toronto/</loc></url>"
+        + _DISCOVERY_CAP_PADDING
+        + "<url><loc>https://gaswizard.ca/gas-prices/burnaby/</loc></url>"
+    )
+
+    class S:
+        def get(self, url, **kw):
+            return FakeResponse(sitemap)
+
+    monkeypatch.setattr(
+        AffordableEnergyCaProvider, "_build_session", classmethod(lambda cls: S())
+    )
+    assert AffordableEnergyCaProvider.discover_cities() == {
+        "toronto": "toronto"
+    }
 
 
 def test_nrcan_parses_nested_markup():

@@ -28,7 +28,7 @@ from typing import Any
 import requests
 
 from . import vendor_widgets
-from .base import BaseFuelPriceProvider
+from .base import BaseFuelPriceProvider, capped_response_text
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,8 +60,13 @@ _CURRENT_PRICE_PARSERS = ("gasbuddy", "halifax_table")
 
 GAS_PRICES_PATH_CANDIDATES = ("gas-prices/", "{subdomain}-gas-prices/")
 
+# Segments are length-bounded for the same reason as NRCan's city-link
+# regex: an unbounded [^>]* tail makes near-miss pages backtrack
+# super-linearly (a crafted ~400 KB page took ~3.4 s). Real tag
+# attributes and city labels are far below these bounds.
 _CITY_LINK_RE = re.compile(
-    r'href="https?://([a-z]+)\.citynews\.ca/?"[^>]*>([^<]+)<', re.IGNORECASE
+    r'href="https?://([a-z]+)\.citynews\.ca/?"[^>]{0,512}>([^<]{1,128})<',
+    re.IGNORECASE,
 )
 
 class CityNewsCaProvider(BaseFuelPriceProvider):
@@ -152,7 +157,9 @@ class CityNewsCaProvider(BaseFuelPriceProvider):
         """
         try:
             session = cls._build_session()
-            response = session.get(f"https://{cls.BASE_DOMAIN}", timeout=10)
+            response = session.get(
+                f"https://{cls.BASE_DOMAIN}", timeout=10, stream=True
+            )
             response.raise_for_status()
         except requests.exceptions.RequestException as err:
             _LOGGER.warning(
@@ -160,7 +167,7 @@ class CityNewsCaProvider(BaseFuelPriceProvider):
             )
             return None
 
-        matches = _CITY_LINK_RE.findall(response.text)
+        matches = _CITY_LINK_RE.findall(capped_response_text(response))
         if not matches:
             _LOGGER.warning(
                 "CityNews city discovery found no city links; using static list."

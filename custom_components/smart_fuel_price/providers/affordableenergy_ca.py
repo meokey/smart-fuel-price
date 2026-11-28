@@ -47,7 +47,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from .base import BaseFuelPriceProvider, trend_fields
+from .base import BaseFuelPriceProvider, capped_response_text, trend_fields
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -155,14 +155,14 @@ class AffordableEnergyCaProvider(BaseFuelPriceProvider):
         """
         try:
             session = cls._build_session()
-            resp = session.get(_SITEMAP_URL, timeout=10)
+            resp = session.get(_SITEMAP_URL, timeout=10, stream=True)
             resp.raise_for_status()
         except requests.exceptions.RequestException as err:
             _LOGGER.warning(
                 "GasWizard city discovery failed, using static list: %s", err
             )
             return None
-        slugs = sorted(set(_SITEMAP_LOC_RE.findall(resp.text)))
+        slugs = sorted(set(_SITEMAP_LOC_RE.findall(capped_response_text(resp))))
         if not slugs:
             _LOGGER.warning("GasWizard sitemap had no city URLs; using static list.")
             return None

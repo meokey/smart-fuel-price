@@ -110,6 +110,35 @@ def _extract_csrf_token(home_html: str) -> str | None:
     match = _CSRF_RE.search(home_html or "")
     return match.group(2) if match else None
 
+
+# Plausibility ceiling for a retail fuel price, in cents per litre.
+# Canadian pump prices have never come close to this; a GraphQL value
+# above it is a broken or hostile payload, not a price.
+_MAX_PLAUSIBLE_PRICE_CENTS = 400.0
+
+
+def _validated_price(value: Any) -> float | None:
+    """Return *value* as a plausible ¢/L price, or None if it isn't one.
+
+    The GraphQL payload is untrusted input: ``price`` used to flow into
+    the sensor state verbatim, so a string or a list became the entity
+    state. Coerce with float() and reject whatever does not coerce
+    (non-numeric strings, lists, dicts), plus bools (an int subclass --
+    float(True) would otherwise smuggle in 1.0). The result is bounded
+    to [0, _MAX_PLAUSIBLE_PRICE_CENTS]: the lower bound mirrors the
+    NRCan provider's drop of non-positive prices, adjusted for this
+    provider's ruling that 0.0 is a present, legal price (#96).
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not 0.0 <= price <= _MAX_PLAUSIBLE_PRICE_CENTS:
+        return None
+    return price
+
 class GasBuddyStationProvider(BaseFuelPriceProvider):
     """Provider for a single GasBuddy station + fuel grade.
 
@@ -389,14 +418,22 @@ class GasBuddyStationProvider(BaseFuelPriceProvider):
         # Distinguish None (missing) from 0 (a present, legal price):
         # an or-chain would discard a 0 ¢/L price as "no price" (#96).
         credit_price = credit.get("price")
-        price = credit_price if credit_price is not None else cash.get("price")
+        raw_price = credit_price if credit_price is not None else cash.get("price")
+        price = _validated_price(raw_price)
         if price is None:
+            if raw_price is not None:
+                _LOGGER.warning(
+                    "[%s] Station '%s' returned an implausible price "
+                    "value %r; treating the payload as invalid.",
+                    self.name, self.station_id, raw_price,
+                )
             return {"is_valid": False}
         credit_posted = credit.get("postedTime")
         posted_time = credit_posted if credit_posted is not None else cash.get("postedTime")
 
-        # Price is already in cents per litre (e.g. 165.9); pass it
-        # through raw -- the "¢/L" unit label carries the meaning.
+        # Price is already in cents per litre (e.g. 165.9); pass the
+        # validated value through unscaled -- the "¢/L" unit label
+        # carries the meaning.
         address = station.get("address") or {}
         return {
             "state": price,

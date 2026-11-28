@@ -75,9 +75,12 @@ capped at 5 per provider instance (provider + city) per day.
 ## Units
 
 Everything is in **cents per litre (¢/L)** — the number on Canadian pumps.
-GasBuddy's API already reports ¢/L, so the value is passed through raw;
-the `¢/L` unit label carries the meaning. A reported GasBuddy price of
-0 ¢/L is treated as a real price, not as a missing one.
+GasBuddy's API already reports ¢/L, so the value is passed through
+unscaled; the `¢/L` unit label carries the meaning. The value is
+validated first: a non-numeric or implausible price (above 400 ¢/L) is
+treated as a broken payload and the sensor reports unknown rather than
+showing it. A reported GasBuddy price of 0 ¢/L is treated as a real
+price, not as a missing one.
 
 ## Finding a GasBuddy station ID
 
@@ -118,4 +121,6 @@ It is a **reference anchor, not a decision signal**: the number is
 inherently lagged (up to a week old by design), so it answers "is
 today's pump price high or low against the official average?" — not
 "should I buy now?" (that's the Buy-now sensor's job). No forecast and
-no Buy-now sensor are created for NRC devices.
+no Buy-now sensor are created for NRC devices. Weekly rows are
+validated as real calendar dates: a malformed row (e.g. a February
+30th) is discarded rather than shown or imported into statistics.
