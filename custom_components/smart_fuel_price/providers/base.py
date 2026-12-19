@@ -135,23 +135,28 @@ def fresh_cache_slot(provider: "BaseFuelPriceProvider", data: dict[str, Any] | N
     return None
 
 
-def merge_fetch_cache_slots(
-    current: dict[str, Any], incoming: dict[str, Any]
+def merge_fetch_cache_slot(
+    current: dict[str, Any], cache_key: str, slot: dict[str, Any]
 ) -> dict[str, Any]:
-    """Merge one entry's freshly-persisted slots into what's on disk.
+    """Merge one provider's freshly-persisted slot into what's on disk.
 
-    Every config entry holds its own in-memory snapshot of the fetch
-    cache and saves on its own poll schedule. A plain full-overwrite
-    save has a stale-snapshot last-writer-wins race: an entry whose
-    snapshot predates another entry's save silently wipes that entry's
-    slots from the file (seen live: a warm GasBuddy slot vanished across
+    Every config entry loads the whole fetch cache at setup and saves
+    on its own poll schedule. A plain full-overwrite save has a
+    stale-snapshot last-writer-wins race: an entry whose snapshot
+    predates another entry's save silently wipes that entry's slots
+    from the file (seen live: a warm GasBuddy slot vanished across
     restarts, leaving the price sensor at Unknown with nothing to fall
-    back on). Merging fixes it: slot keys are per-provider
-    (``provider.cache_key``) and only the owning entry ever writes its
-    own keys, so an update can add/refresh but never delete another
-    entry's slots. Callers must still serialize load-merge-save.
+    back on). Merging only the caller's own slot fixes it: slot keys
+    are per-provider (``provider.cache_key``) and only the owning entry
+    ever writes its own key, so a save can add/refresh but never delete
+    or roll back another entry's slot. The single-key signature is
+    deliberate: passing the caller's whole setup-time snapshot (the
+    previous API) reintroduced the race through the merge itself --
+    ``update`` overwrote other entries' fresh slots with the stale
+    copies in the snapshot. Callers must still serialize
+    load-merge-save.
     """
-    current.update(incoming)
+    current[cache_key] = slot
     return current
 
 # Several target sites (and third-party widgets embedded on them) block or
