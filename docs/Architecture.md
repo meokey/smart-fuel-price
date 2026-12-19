@@ -186,7 +186,10 @@ the first scheduled update doesn't fetch twice.
 payloads were persisted, so GasWizard morning fetches (`tomorrow_pending`,
 fresh today's price but forecast not yet published) never reached `.storage`;
 after a restart **Last updated** fell back to the last evening persist, days
-stale (#78).
+stale (#78). Each save merges only the saving provider's own slot into
+the on-disk cache under a process-wide lock -- never the entry's whole
+setup-time snapshot, whose stale copies of other entries' slots would
+roll those entries back to older values.
 
 **Fetch side effects** (in `sensor.py`, after a healthy serving): a fresh
 NRC payload imports the city's completed-week history (current + previous

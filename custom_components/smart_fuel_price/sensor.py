@@ -22,7 +22,7 @@ from .const import (
     CONF_CACHE_TTL_MINUTES,
     DEFAULT_CACHE_TTL_MINUTES,
 )
-from .providers.base import fresh_cache_slot, merge_fetch_cache_slots, summarize_fetch_status
+from .providers.base import fresh_cache_slot, merge_fetch_cache_slot, summarize_fetch_status
 
 # Device "model" shown on the HA device info card: what KIND of data this
 # device carries, at a glance (station live price vs city forecast).
@@ -80,19 +80,20 @@ async def _load_fetch_cache(hass) -> dict:
         return {}
 
 
-async def _save_fetch_cache(hass, fetch_cache: dict) -> None:
-    """Persist the fetch cache, merging into what's already on disk.
+async def _save_fetch_cache(hass, cache_key: str, slot: dict) -> None:
+    """Persist one provider's slot, merging into what's already on disk.
 
-    Best-effort -- never breaks updates. The merge (not a full overwrite)
-    is what makes this safe across config entries: each entry only ever
-    adds/refreshes its own providers' slots, so a save can never delete
-    another entry's slots (see merge_fetch_cache_slots).
+    Best-effort -- never breaks updates. Merging only the caller's own
+    slot (not its whole setup-time snapshot, and not a full overwrite)
+    is what makes this safe across config entries: a save can never
+    delete or roll back another entry's slots (see
+    merge_fetch_cache_slot).
     """
     try:
         async with _cache_lock(hass):
             store = Store(hass, _FETCH_CACHE_VERSION, _FETCH_CACHE_KEY)
             current = await store.async_load() or {}
-            await store.async_save(merge_fetch_cache_slots(current, fetch_cache))
+            await store.async_save(merge_fetch_cache_slot(current, cache_key, slot))
     except Exception as err:  # noqa: BLE001 -- cache is best-effort
         # Warning, not debug: a persist failure is silent data loss -- the
         # cache won't survive the next restart, and nothing else signals it.
@@ -301,7 +302,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                 slot = fresh_cache_slot(provider, preview)
                 if slot is not None:
                     fetch_cache[provider.cache_key] = slot
-                    await _save_fetch_cache(hass, fetch_cache)
+                    await _save_fetch_cache(hass, provider.cache_key, slot)
                 if device_city is None:
                     device_city = preview.get("city") or station_id
                     device_station_name = preview.get("station_name") or f"Station {station_id}"
@@ -635,7 +636,7 @@ class SmartFuelSensor(SensorEntity):
                 slot = fresh_cache_slot(self._provider, data)
                 if slot is not None:
                     self._fetch_cache[self._provider.cache_key] = slot
-                    await _save_fetch_cache(self.hass, self._fetch_cache)
+                    await _save_fetch_cache(self.hass, self._provider.cache_key, slot)
                 # NRC history backfill (#81): the provider's full weekly
                 # series becomes long-term statistics (idempotent; the
                 # provider no-ops when there is nothing to import).

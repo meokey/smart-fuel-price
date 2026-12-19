@@ -617,27 +617,50 @@ def test_cache_hit_marks_status_ok_not_unknown():
     assert provider.last_fetch_was_forced is False
 
 
-def test_merge_fetch_cache_slots_keeps_other_entries_slots():
+def test_merge_fetch_cache_slot_keeps_other_entries_slots():
     """Regression: the old full-overwrite save let one config entry's
     stale in-memory snapshot wipe another entry's persisted slots
     (seen live: a warm GasBuddy slot vanished across restarts, leaving
     the price sensor at Unknown with nothing to fall back on)."""
-    from sfp_providers.base import merge_fetch_cache_slots
+    from sfp_providers.base import merge_fetch_cache_slot
     on_disk = {"gasbuddy:191273:regular": {"data": {"state": 165.9}, "fetched_at": 1.0}}
-    incoming = {"affordableenergy_ca:toronto": {"data": {"state": 1.0}, "fetched_at": 2.0}}
-    merged = merge_fetch_cache_slots(dict(on_disk), incoming)
+    slot = {"data": {"state": 1.0}, "fetched_at": 2.0}
+    merged = merge_fetch_cache_slot(dict(on_disk), "affordableenergy_ca:toronto", slot)
     assert merged["gasbuddy:191273:regular"]["data"]["state"] == 165.9
     assert merged["affordableenergy_ca:toronto"]["data"]["state"] == 1.0
 
 
-def test_merge_fetch_cache_slots_incoming_wins_on_overlap():
-    """Only the owning entry ever writes its own provider keys, and its
-    in-memory snapshot is always the freshest for those keys."""
-    from sfp_providers.base import merge_fetch_cache_slots
+def test_merge_fetch_cache_slot_incoming_wins_on_overlap():
+    """Only the owning entry ever writes its own provider key, and its
+    fresh slot is always the freshest for that key."""
+    from sfp_providers.base import merge_fetch_cache_slot
     on_disk = {"gasbuddy:191273:regular": {"data": {"state": 160.0}, "fetched_at": 1.0}}
-    incoming = {"gasbuddy:191273:regular": {"data": {"state": 165.9}, "fetched_at": 2.0}}
-    merged = merge_fetch_cache_slots(dict(on_disk), incoming)
+    slot = {"data": {"state": 165.9}, "fetched_at": 2.0}
+    merged = merge_fetch_cache_slot(dict(on_disk), "gasbuddy:191273:regular", slot)
     assert merged["gasbuddy:191273:regular"]["data"]["state"] == 165.9
+
+
+def test_interleaved_entry_saves_do_not_roll_back_each_other():
+    """Regression: callers used to pass their whole setup-time snapshot
+    to the merge, so entry A's save reverted entry B's slot to the
+    stale copy A loaded at setup (merge ``update`` overwrites, it does
+    not only add). Saving only the caller's own slot -- the merge API
+    now takes a single key/slot, so a whole snapshot cannot be passed
+    -- keeps both entries' fresh values regardless of save order."""
+    from sfp_providers.base import merge_fetch_cache_slot
+    on_disk = {
+        "a": {"data": {"state": 1.0}, "fetched_at": 1.0},
+        "b": {"data": {"state": 1.0}, "fetched_at": 1.0},
+    }
+    # B polls and saves its own slot; A (whose snapshot still holds
+    # b=1.0) polls afterwards and saves only its own slot.
+    on_disk = merge_fetch_cache_slot(
+        on_disk, "b", {"data": {"state": 2.0}, "fetched_at": 2.0})
+    on_disk = merge_fetch_cache_slot(
+        on_disk, "a", {"data": {"state": 2.0}, "fetched_at": 3.0})
+    assert on_disk["a"]["data"]["state"] == 2.0
+    assert on_disk["b"]["data"]["state"] == 2.0
+
 
 # 追加到 tests/test_providers.py
 
